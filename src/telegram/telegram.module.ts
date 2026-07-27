@@ -7,6 +7,7 @@ import { ChannelsModule } from '../channels/channels.module';
 import { UsersModule } from '../users/users.module';
 import { WithdrawalsModule } from '../withdrawals/withdrawals.module';
 import { BotService } from './bot.service';
+import { MembershipService } from './membership.service';
 import { RegisterChannelScene } from './scenes/register-channel.scene';
 import { WithdrawScene } from './scenes/withdraw.scene';
 
@@ -28,6 +29,6 @@ import { WithdrawScene } from './scenes/withdraw.scene';
     WithdrawalsModule,
     AdminModule,
   ],
-  providers: [BotService, RegisterChannelScene, WithdrawScene],
+  providers: [MembershipService, BotService, RegisterChannelScene, WithdrawScene],
 })
 export class TelegramModule {}

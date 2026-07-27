@@ -79,6 +79,22 @@ export class UsersService {
     });
   }
 
+  // Atomically flips referral_credited from false to true. Returns true
+  // only on the transition, so the caller can safely credit the
+  // referrer exactly once even if approve is clicked twice or two of
+  // this user's channels approve back-to-back.
+  async markReferralCredited(telegramId: number | string): Promise<boolean> {
+    const res = await this.repo
+      .createQueryBuilder()
+      .update(User)
+      .set({ referralCredited: true })
+      .where('telegram_id = :id AND referral_credited = false', {
+        id: String(telegramId),
+      })
+      .execute();
+    return (res.affected ?? 0) > 0;
+  }
+
   async creditEarning(
     telegramId: number | string,
     amount: number,

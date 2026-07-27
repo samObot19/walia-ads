@@ -44,6 +44,9 @@ export class User {
   @Column({ type: 'bigint', name: 'referred_by', nullable: true })
   referredBy: string | null;
 
+  @Column({ type: 'boolean', name: 'referral_credited', default: false })
+  referralCredited: boolean;
+
   @CreateDateColumn({ type: 'timestamptz', name: 'created_at' })
   createdAt: Date;
 }

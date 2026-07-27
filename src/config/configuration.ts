@@ -11,6 +11,8 @@ export interface AppConfig {
   webhookPath: string;
   webhookSecretToken: string | null;
   port: number;
+  requiredChannel: string;
+  requiredChannelUrl: string;
 }
 
 function required(name: string): string {
@@ -68,4 +70,6 @@ export default (): AppConfig => ({
   webhookSecretToken:
     (process.env.WEBHOOK_SECRET_TOKEN ?? '').trim() || null,
   port: parseNumber('PORT', 3000),
+  requiredChannel: required('REQUIRED_CHANNEL').trim(),
+  requiredChannelUrl: required('REQUIRED_CHANNEL_URL').trim(),
 });

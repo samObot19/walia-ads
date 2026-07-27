@@ -9,6 +9,7 @@ import { WithdrawalsService } from '../withdrawals/withdrawals.service';
 export interface AdminOverview {
   totalUsers: number;
   totalChannels: number;
+  pendingChannels: number;
   pendingWithdrawals: number;
 }
 
@@ -52,12 +53,19 @@ export class AdminService {
   }
 
   async overview(): Promise<AdminOverview> {
-    const [totalUsers, totalChannels, pendingWithdrawals] = await Promise.all([
-      this.users.countAll(),
-      this.channels.countAll(),
-      this.withdrawals.countByStatus('pending'),
-    ]);
-    return { totalUsers, totalChannels, pendingWithdrawals };
+    const [totalUsers, totalChannels, pendingChannels, pendingWithdrawals] =
+      await Promise.all([
+        this.users.countAll(),
+        this.channels.countAll(),
+        this.channels.countByStatus('pending'),
+        this.withdrawals.countByStatus('pending'),
+      ]);
+    return {
+      totalUsers,
+      totalChannels,
+      pendingChannels,
+      pendingWithdrawals,
+    };
   }
 
   async userList(page: number): Promise<UserListPage> {
