@@ -143,6 +143,54 @@ export class UsersService {
       .execute();
   }
 
+  // Admin op: adds `amount` to the user's hold_balance and to
+  // total_earned (since the user has now "earned" this ad payment,
+  // it just isn't withdrawable until released). Returns true iff a
+  // row was updated.
+  async addToHold(
+    telegramId: number | string,
+    amount: number,
+  ): Promise<boolean> {
+    if (!(amount > 0)) return false;
+    const res = await this.dataSource.transaction(async (m) => {
+      return m
+        .createQueryBuilder()
+        .update(User)
+        .set({
+          holdBalance: () => `hold_balance + ${amount}`,
+          totalEarned: () => `total_earned + ${amount}`,
+        })
+        .where('telegram_id = :id', { id: String(telegramId) })
+        .execute();
+    });
+    return (res.affected ?? 0) > 0;
+  }
+
+  // Admin op: atomically moves up to `amount` from hold_balance into
+  // wallet_balance. Guarded by hold_balance >= amount so no partial
+  // release is possible. Returns true iff the transfer occurred.
+  async releaseHold(
+    telegramId: number | string,
+    amount: number,
+  ): Promise<boolean> {
+    if (!(amount > 0)) return false;
+    return this.dataSource.transaction(async (m) => {
+      const res = await m
+        .createQueryBuilder()
+        .update(User)
+        .set({
+          holdBalance: () => `hold_balance - ${amount}`,
+          walletBalance: () => `wallet_balance + ${amount}`,
+        })
+        .where('telegram_id = :id AND hold_balance >= :amount', {
+          id: String(telegramId),
+          amount,
+        })
+        .execute();
+      return (res.affected ?? 0) > 0;
+    });
+  }
+
   async countAll(): Promise<number> {
     return this.repo.count();
   }

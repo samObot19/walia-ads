@@ -36,6 +36,15 @@ export class User {
   })
   totalEarned: string;
 
+  @Column({
+    type: 'numeric',
+    precision: 12,
+    scale: 2,
+    name: 'hold_balance',
+    default: 0,
+  })
+  holdBalance: string;
+
   @Index({ unique: true })
   @Column({ type: 'text', name: 'promo_code' })
   promoCode: string;

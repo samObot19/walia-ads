@@ -11,6 +11,37 @@ export const REGISTER_CHANNEL_SCENE = 'register-channel';
 
 type Ctx = Scenes.WizardContext;
 
+// Rights the bot must be granted in the channel before we accept a
+// registration. Keys match the ChatMemberAdministrator fields returned
+// by getChatMember; labels are shown to users.
+const REQUIRED_BOT_RIGHTS: ReadonlyArray<{
+  key:
+    | 'can_post_messages'
+    | 'can_delete_messages'
+    | 'can_promote_members';
+  label: string;
+}> = [
+  { key: 'can_post_messages', label: 'Post Messages' },
+  { key: 'can_delete_messages', label: 'Delete Messages' },
+  { key: 'can_promote_members', label: 'Add New Admins' },
+];
+
+// Additional rights we surface to admins in the approval notification
+// but do not require. Purely informational.
+const REPORTED_EXTRA_RIGHTS: ReadonlyArray<{ key: string; label: string }> = [
+  { key: 'can_edit_messages', label: 'Edit Messages' },
+  { key: 'can_invite_users', label: 'Invite Users' },
+  { key: 'can_change_info', label: 'Change Info' },
+  { key: 'can_pin_messages', label: 'Pin Messages' },
+  { key: 'can_manage_video_chats', label: 'Manage Video Chats' },
+  { key: 'can_restrict_members', label: 'Restrict Members' },
+];
+
+type BotRightsResult = {
+  granted: Record<string, boolean>;
+  missingLabels: string[];
+};
+
 @Wizard(REGISTER_CHANNEL_SCENE)
 export class RegisterChannelScene {
   private readonly log = new Logger(RegisterChannelScene.name);
@@ -21,6 +52,12 @@ export class RegisterChannelScene {
     private readonly config: ConfigService,
     @InjectBot() private readonly bot: Telegraf,
   ) {}
+
+  private mainKeyboardFor(ctx: Ctx) {
+    const id = ctx.from?.id;
+    const adminIds = this.config.get<number[]>('adminIds') ?? [];
+    return mainKeyboard(id != null && adminIds.includes(id));
+  }
 
   @WizardStep(1)
   async askForChannel(@Ctx() ctx: Ctx): Promise<void> {
@@ -54,7 +91,7 @@ export class RegisterChannelScene {
       await ctx.reply(
         '❎ Registration cancelled (you sent a command). ' +
           'Use /register to start again.',
-        mainKeyboard(),
+        this.mainKeyboardFor(ctx),
       );
       await ctx.scene.leave();
       return;
@@ -79,7 +116,7 @@ export class RegisterChannelScene {
     if (await this.channels.existsForUser(owner, identifier)) {
       await ctx.reply(
         `❌ Write error: you have already registered ${identifier}.`,
-        mainKeyboard(),
+        this.mainKeyboardFor(ctx),
       );
       await ctx.scene.leave();
       return;
@@ -127,6 +164,21 @@ export class RegisterChannelScene {
       return;
     }
 
+    // Read the fine-grained admin rights Telegram granted the bot.
+    // Enforce that the required ones are on; anything less and the
+    // owner has to re-grant.
+    const rights = this.readBotRights(member);
+    if (rights.missingLabels.length > 0) {
+      await ctx.reply(
+        `❌ Write error: in ${identifier} I am admin but I am missing these ` +
+          `required permissions:\n` +
+          rights.missingLabels.map((l) => `  • ${l}`).join('\n') +
+          `\n\nOpen the channel → Administrators → tap my name → enable ` +
+          `the missing toggles → tap Save. Then send the @username again.`,
+      );
+      return;
+    }
+
     // Ownership check: only the channel's creator can register it. Any
     // other status (administrator, member, left, kicked, or "user not
     // found") is rejected. Requires the bot to be admin of the channel,
@@ -156,7 +208,7 @@ export class RegisterChannelScene {
           `Your status there is ${submitterStatus ?? 'not a member'}.\n\n` +
           `If you are the creator, make sure your Telegram account is the one ` +
           `that created the channel — being an admin is not enough.`,
-        mainKeyboard(),
+        this.mainKeyboardFor(ctx),
       );
       await ctx.scene.leave();
       return;
@@ -200,7 +252,7 @@ export class RegisterChannelScene {
         `Channel: ${identifier} (${memberCount} members)\n` +
         `Status: ⏳ pending admin approval\n\n` +
         `You will be notified once an admin approves or rejects it.`,
-      mainKeyboard(),
+      this.mainKeyboardFor(ctx),
     );
     await ctx.scene.leave();
 
@@ -210,7 +262,50 @@ export class RegisterChannelScene {
       memberCount,
       ownerTelegramId: owner,
       ownerUsername: ctx.from?.username ?? null,
+      rights: rights.granted,
     });
+  }
+
+  // Extracts the fine-grained rights from getChatMember's response and
+  // decides which required rights are missing. Creator has everything
+  // implicitly; administrator has an explicit set of booleans.
+  private readBotRights(
+    member: Awaited<ReturnType<Telegraf['telegram']['getChatMember']>>,
+  ): BotRightsResult {
+    const granted: Record<string, boolean> = {};
+    const missingLabels: string[] = [];
+
+    if (member.status === 'creator') {
+      for (const r of REQUIRED_BOT_RIGHTS) granted[r.key] = true;
+      for (const r of REPORTED_EXTRA_RIGHTS) granted[r.key] = true;
+      return { granted, missingLabels };
+    }
+
+    // Bot is administrator: check each field.
+    const m = member as unknown as Record<string, unknown>;
+    for (const r of REQUIRED_BOT_RIGHTS) {
+      const ok = m[r.key] === true;
+      granted[r.key] = ok;
+      if (!ok) missingLabels.push(r.label);
+    }
+    for (const r of REPORTED_EXTRA_RIGHTS) {
+      granted[r.key] = m[r.key] === true;
+    }
+    return { granted, missingLabels };
+  }
+
+  private formatRightsSummary(
+    rights: Record<string, boolean>,
+  ): string {
+    const all = [...REQUIRED_BOT_RIGHTS, ...REPORTED_EXTRA_RIGHTS];
+    const on: string[] = [];
+    const off: string[] = [];
+    for (const r of all) {
+      (rights[r.key] ? on : off).push(r.label);
+    }
+    const onLine = on.length ? `✅ ${on.join(', ')}` : '✅ (none)';
+    const offLine = off.length ? `\n⛔ ${off.join(', ')}` : '';
+    return onLine + offLine;
   }
 
   private async notifyAdmins(
@@ -221,6 +316,7 @@ export class RegisterChannelScene {
       memberCount: number;
       ownerTelegramId: number | string;
       ownerUsername: string | null;
+      rights: Record<string, boolean>;
     },
   ): Promise<void> {
     const adminIds = this.config.get<number[]>('adminIds') ?? [];
@@ -233,7 +329,9 @@ export class RegisterChannelScene {
       `Channel: ${info.identifier}\n` +
       `Title: ${info.title}\n` +
       `Members: ${info.memberCount}\n` +
-      `Owner: ${owner}`;
+      `Owner: ${owner}\n\n` +
+      `Bot rights in channel:\n` +
+      this.formatRightsSummary(info.rights);
     for (const adminId of adminIds) {
       await safeSend(this.bot, adminId, body, channelDecisionKeyboard(channelId));
     }

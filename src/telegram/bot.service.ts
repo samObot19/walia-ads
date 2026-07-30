@@ -17,19 +17,22 @@ import { ChannelStatus } from '../database/entities/channel.entity';
 import { UsersService } from '../users/users.service';
 import { WithdrawalsService } from '../withdrawals/withdrawals.service';
 import {
+  BTN_ADMIN,
   BTN_LEADERBOARD,
+  BTN_MY_CHANNELS,
   BTN_REFER,
   BTN_REGISTER,
   BTN_WALLET,
   BTN_WITHDRAW,
   JOIN_CHECK_CALLBACK,
+  adminMenuKeyboard,
   channelDecisionKeyboard,
   mainKeyboard,
 } from './keyboards';
 import { MembershipService } from './membership.service';
 import { REGISTER_CHANNEL_SCENE } from './scenes/register-channel.scene';
 import { WITHDRAW_SCENE } from './scenes/withdraw.scene';
-import { safeSend } from './telegram-utils';
+import { formatMoney, safeSend } from './telegram-utils';
 
 type SceneCtx = Scenes.WizardContext & Context;
 
@@ -49,13 +52,18 @@ export class BotService {
     @InjectBot() private readonly bot: Telegraf,
   ) {}
 
+  private mainKeyboardFor(ctx: SceneCtx) {
+    const id = ctx.from?.id;
+    return mainKeyboard(id != null && this.admin.isAdmin(id));
+  }
+
   private async sendWelcome(ctx: SceneCtx): Promise<void> {
     await ctx.reply(
       `👋 Welcome!\n\n` +
         `Register your Telegram channel to start earning, and invite friends ` +
         `with your personal referral link.\n\n` +
         `Use the menu below to get started.`,
-      mainKeyboard(),
+      this.mainKeyboardFor(ctx),
     );
   }
 
@@ -97,7 +105,7 @@ export class BotService {
       this.bot,
       invitee.referredBy,
       `🎉 Your invitee ${label} just had a channel approved. ` +
-        `+${reward.toFixed(2)} added to your balance.`,
+        `+${formatMoney(reward)} added to your balance.`,
     );
   }
 
@@ -171,6 +179,35 @@ export class BotService {
     await ctx.scene.enter(REGISTER_CHANNEL_SCENE);
   }
 
+  @Hears(BTN_MY_CHANNELS)
+  @Command('mychannels')
+  async onMyChannels(@Ctx() ctx: SceneCtx): Promise<void> {
+    if (!ctx.from) return;
+    await this.users.getOrCreate(ctx.from.id, ctx.from.username ?? null);
+    const rows = await this.channels.findForUser(ctx.from.id);
+    if (rows.length === 0) {
+      await ctx.reply(
+        `📂 You have not registered any channels yet.\n\n` +
+          `Tap 📢 Register Channel to submit one.`,
+        this.mainKeyboardFor(ctx),
+      );
+      return;
+    }
+    const statusIcon = (s: string): string =>
+      s === 'approved' ? '✅' : s === 'rejected' ? '❌' : '⏳';
+    const lines = rows.map(
+      (c, i) =>
+        `${i + 1}. ${c.channelIdentifier}\n` +
+        `    Title: ${c.channelTitle}\n` +
+        `    Members: ${c.memberCount}\n` +
+        `    Status: ${statusIcon(c.status)} ${c.status}`,
+    );
+    await ctx.reply(
+      `📂 Your channels (${rows.length}):\n\n` + lines.join('\n\n'),
+      this.mainKeyboardFor(ctx),
+    );
+  }
+
   @Hears(BTN_WALLET)
   @Command('wallet')
   async onWallet(@Ctx() ctx: SceneCtx): Promise<void> {
@@ -180,15 +217,16 @@ export class BotService {
       ctx.from.username ?? null,
     );
     const invited = await this.users.countInvitedBy(user.telegramId);
-    const botUsername = await this.getBotUsername();
-    const link = `https://t.me/${botUsername}?start=${user.promoCode}`;
     await ctx.reply(
       `💰 Wallet\n\n` +
-        `Balance: ${Number(user.walletBalance).toFixed(2)}\n` +
-        `Total earned: ${Number(user.totalEarned).toFixed(2)}\n` +
+        `Balance: ${formatMoney(user.walletBalance)}\n` +
+        `Hold: ${formatMoney(user.holdBalance)}\n` +
+        `Total earned: ${formatMoney(user.totalEarned)}\n` +
         `Users invited: ${invited}\n\n` +
-        `🔗 Your referral link:\n${link}`,
-      mainKeyboard(),
+        `Balance is what you can withdraw. Hold is money locked while an ` +
+        `ad campaign runs on your channel; an admin releases it once the ` +
+        `campaign ends.`,
+      this.mainKeyboardFor(ctx),
     );
   }
 
@@ -217,11 +255,11 @@ export class BotService {
         `Promo code: ${user.promoCode}\n` +
         `Users invited: ${invited}\n` +
         (reward > 0
-          ? `You earn ${reward.toFixed(2)} the first time an invited user has ` +
+          ? `You earn ${formatMoney(reward)} the first time an invited user has ` +
             `a channel approved by an admin. Only the first approval counts — ` +
             `additional channels from the same invitee do not earn extra.`
           : 'Share this link with friends to invite them.'),
-      mainKeyboard(),
+      this.mainKeyboardFor(ctx),
     );
   }
 
@@ -237,8 +275,7 @@ export class BotService {
     const lines = rows.map((r, i) => {
       const medal = MEDALS[i] ?? `${i + 1}.`;
       const name = r.username ? `@${r.username}` : `id ${r.telegramId}`;
-      const total = Number(r.totalEarned).toFixed(2);
-      return `${medal} ${name} — ${total} (${r.channelCount} channel${
+      return `${medal} ${name} — ${formatMoney(r.totalEarned)} (${r.channelCount} channel${
         r.channelCount === 1 ? '' : 's'
       })`;
     });
@@ -251,6 +288,7 @@ export class BotService {
     return this.admin.isAdmin(id);
   }
 
+  @Hears(BTN_ADMIN)
   @Command('admin')
   async onAdmin(@Ctx() ctx: SceneCtx): Promise<void> {
     if (!this.assertAdmin(ctx)) return;
@@ -261,12 +299,169 @@ export class BotService {
         `Channels: ${o.totalChannels}\n` +
         `Pending channels: ${o.pendingChannels}\n` +
         `Pending withdrawals: ${o.pendingWithdrawals}\n\n` +
-        `Commands:\n` +
+        `Tap a button below, or use commands:\n` +
         `  /users [page] — paginated user list\n` +
         `  /user <telegram_id> — full detail for one user\n` +
         `  /channels [pending|approved|rejected] [page] — browse channels\n` +
+        `  /hold <telegram_id> <amount> — add to a user's hold balance\n` +
+        `  /release <telegram_id> <amount> — move hold → withdrawable balance\n` +
         `  /proof <withdrawal_id> <text> — send payout proof (or reply to a photo)\n`,
+      adminMenuKeyboard(),
     );
+  }
+
+  // Inline-keyboard version of /users: page-sized list where each row
+  // is a button that opens that user's detail.
+  @Action(/^adm:users:(\d+)$/)
+  async onAdminUsersPage(@Ctx() ctx: SceneCtx): Promise<void> {
+    if (!this.assertAdmin(ctx)) {
+      try {
+        await ctx.answerCbQuery();
+      } catch {}
+      return;
+    }
+    const match = (ctx as any).match as RegExpExecArray | undefined;
+    const page = Number(match?.[1]);
+    const p = Number.isInteger(page) && page > 0 ? page : 1;
+    const list = await this.admin.userList(p);
+    try {
+      await ctx.answerCbQuery();
+    } catch {}
+    if (list.rows.length === 0) {
+      await ctx.reply(`No users on page ${p}.`);
+      return;
+    }
+    const buttonRows = list.rows.map((u) => {
+      const name = u.username ? `@${u.username}` : `id ${u.telegramId}`;
+      return [
+        {
+          text: `👁 ${name} · ${u.channelCount} ch · ${formatMoney(u.totalEarned)}`,
+          callback_data: `adm:user:${u.telegramId}`,
+        },
+      ];
+    });
+    const nav: Array<{ text: string; callback_data: string }> = [];
+    if (list.page > 1) {
+      nav.push({ text: '◀ Prev', callback_data: `adm:users:${list.page - 1}` });
+    }
+    if (list.page < list.totalPages) {
+      nav.push({ text: 'Next ▶', callback_data: `adm:users:${list.page + 1}` });
+    }
+    if (nav.length > 0) buttonRows.push(nav);
+    await ctx.reply(
+      `👥 Users (page ${list.page}/${list.totalPages}, ${list.total} total)\n` +
+        `Tap a user to see channels + earnings.`,
+      { reply_markup: { inline_keyboard: buttonRows } },
+    );
+  }
+
+  // Full detail view of a single user, triggered from the users list
+  // buttons. Shows balance, total earned, invited count, promo code,
+  // and every channel they submitted with status + member count.
+  @Action(/^adm:user:(\d+)$/)
+  async onAdminUserDetail(@Ctx() ctx: SceneCtx): Promise<void> {
+    if (!this.assertAdmin(ctx)) {
+      try {
+        await ctx.answerCbQuery();
+      } catch {}
+      return;
+    }
+    const match = (ctx as any).match as RegExpExecArray | undefined;
+    const targetId = match?.[1];
+    if (!targetId) {
+      try {
+        await ctx.answerCbQuery('Bad ID');
+      } catch {}
+      return;
+    }
+    const detail = await this.admin.userDetail(targetId);
+    try {
+      await ctx.answerCbQuery();
+    } catch {}
+    if (!detail) {
+      await ctx.reply(`No user with telegram_id ${targetId}.`);
+      return;
+    }
+    const name = detail.user.username
+      ? `@${detail.user.username}`
+      : `id ${detail.user.telegramId}`;
+    const statusIcon = (s: string): string =>
+      s === 'approved' ? '✅' : s === 'rejected' ? '❌' : '⏳';
+    const channelLines = detail.channels.length
+      ? detail.channels
+          .map(
+            (c) =>
+              `  ${statusIcon(c.status)} ${c.channelIdentifier} — ${c.channelTitle}\n` +
+              `      ${c.memberCount} members · ${c.status}`,
+          )
+          .join('\n')
+      : '  (none)';
+    await ctx.reply(
+      `👤 ${name}\n` +
+        `Telegram ID: ${detail.user.telegramId}\n\n` +
+        `Balance: ${formatMoney(detail.user.walletBalance)}\n` +
+        `Hold: ${formatMoney(detail.user.holdBalance)}\n` +
+        `Total earned: ${formatMoney(detail.user.totalEarned)}\n` +
+        `Invited: ${detail.invited}\n` +
+        `Promo code: ${detail.user.promoCode}\n\n` +
+        `Channels (${detail.channels.length}):\n${channelLines}\n\n` +
+        `Hold ops:\n` +
+        `  /hold ${detail.user.telegramId} <amount> — add to hold\n` +
+        `  /release ${detail.user.telegramId} <amount> — move hold → balance`,
+      {
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: '◀ Back to list', callback_data: 'adm:users:1' }],
+          ],
+        },
+      },
+    );
+  }
+
+  // Inline shortcut used by the admin dashboard button — mirrors
+  // /channels pending in a paginated inline flow.
+  @Action(/^adm:pending:(\d+)$/)
+  async onAdminPendingChannels(@Ctx() ctx: SceneCtx): Promise<void> {
+    if (!this.assertAdmin(ctx)) {
+      try {
+        await ctx.answerCbQuery();
+      } catch {}
+      return;
+    }
+    const match = (ctx as any).match as RegExpExecArray | undefined;
+    const page = Number(match?.[1]);
+    const p = Number.isInteger(page) && page > 0 ? page : 1;
+    const list = await this.channels.listByStatus('pending', p);
+    try {
+      await ctx.answerCbQuery();
+    } catch {}
+    if (list.rows.length === 0) {
+      await ctx.reply(`No pending channels on page ${p}.`);
+      return;
+    }
+    await ctx.reply(
+      `📂 Pending channels (page ${list.page}/${list.totalPages}, ${list.total} total)`,
+    );
+    for (const c of list.rows) {
+      const line =
+        `#${c.id} ${c.channelIdentifier}\n` +
+        `Title: ${c.channelTitle}\n` +
+        `Members: ${c.memberCount}\n` +
+        `Owner: id ${c.ownerTelegramId}`;
+      await ctx.reply(line, channelDecisionKeyboard(c.id));
+    }
+    const nav: Array<{ text: string; callback_data: string }> = [];
+    if (list.page > 1) {
+      nav.push({ text: '◀ Prev', callback_data: `adm:pending:${list.page - 1}` });
+    }
+    if (list.page < list.totalPages) {
+      nav.push({ text: 'Next ▶', callback_data: `adm:pending:${list.page + 1}` });
+    }
+    if (nav.length > 0) {
+      await ctx.reply('Navigate:', {
+        reply_markup: { inline_keyboard: [nav] },
+      });
+    }
   }
 
   @Command('channels')
@@ -334,8 +529,8 @@ export class BotService {
         return (
           `• ${name} (id ${u.telegramId})\n` +
           `    channels: ${u.channelCount}` +
-          `  balance: ${Number(u.walletBalance).toFixed(2)}` +
-          `  earned: ${Number(u.totalEarned).toFixed(2)}`
+          `  balance: ${formatMoney(u.walletBalance)}` +
+          `  earned: ${formatMoney(u.totalEarned)}`
         );
       })
       .join('\n');
@@ -379,12 +574,110 @@ export class BotService {
       : '  (none)';
     await ctx.reply(
       `👤 ${name}\n\n` +
-        `Balance: ${Number(detail.user.walletBalance).toFixed(2)}\n` +
-        `Total earned: ${Number(detail.user.totalEarned).toFixed(2)}\n` +
+        `Balance: ${formatMoney(detail.user.walletBalance)}\n` +
+        `Hold: ${formatMoney(detail.user.holdBalance)}\n` +
+        `Total earned: ${formatMoney(detail.user.totalEarned)}\n` +
         `Invited: ${detail.invited}\n` +
         `Promo code: ${detail.user.promoCode}\n\n` +
         `Channels:\n${channels}`,
     );
+  }
+
+  @Command('hold')
+  async onAddHold(
+    @Ctx() ctx: SceneCtx,
+    @Message('text') text: string | undefined,
+  ): Promise<void> {
+    if (!this.assertAdmin(ctx)) return;
+    const parsed = this.parseUserAmountArgs(text);
+    if (!parsed) {
+      await ctx.reply('Usage: /hold <telegram_id> <amount>');
+      return;
+    }
+    const { telegramId, amount } = parsed;
+    const target = await this.users.findByTelegramId(telegramId);
+    if (!target) {
+      await ctx.reply(`No user with telegram_id ${telegramId}.`);
+      return;
+    }
+    const ok = await this.users.addToHold(telegramId, amount);
+    if (!ok) {
+      await ctx.reply(`❌ Failed to add hold for ${telegramId}.`);
+      return;
+    }
+    const updated = await this.users.findByTelegramId(telegramId);
+    await ctx.reply(
+      `✅ Added ${formatMoney(amount)} to hold for id ${telegramId}.\n` +
+        `Hold now: ${formatMoney(updated?.holdBalance)}\n` +
+        `Balance now: ${formatMoney(updated?.walletBalance)}`,
+    );
+    await safeSend(
+      this.bot,
+      telegramId,
+      `📌 An admin added ${formatMoney(amount)} to your Hold balance ` +
+        `(ad campaign started on your channel).\n\n` +
+        `This amount will be moved to your withdrawable Balance once the ` +
+        `campaign ends.`,
+    );
+  }
+
+  @Command('release')
+  async onReleaseHold(
+    @Ctx() ctx: SceneCtx,
+    @Message('text') text: string | undefined,
+  ): Promise<void> {
+    if (!this.assertAdmin(ctx)) return;
+    const parsed = this.parseUserAmountArgs(text);
+    if (!parsed) {
+      await ctx.reply('Usage: /release <telegram_id> <amount>');
+      return;
+    }
+    const { telegramId, amount } = parsed;
+    const target = await this.users.findByTelegramId(telegramId);
+    if (!target) {
+      await ctx.reply(`No user with telegram_id ${telegramId}.`);
+      return;
+    }
+    const ok = await this.users.releaseHold(telegramId, amount);
+    if (!ok) {
+      await ctx.reply(
+        `❌ Could not release ${formatMoney(amount)} — user's hold is only ` +
+          `${formatMoney(target.holdBalance)}.`,
+      );
+      return;
+    }
+    const updated = await this.users.findByTelegramId(telegramId);
+    await ctx.reply(
+      `✅ Moved ${formatMoney(amount)} from hold → balance for id ${telegramId}.\n` +
+        `Hold now: ${formatMoney(updated?.holdBalance)}\n` +
+        `Balance now: ${formatMoney(updated?.walletBalance)}`,
+    );
+    await safeSend(
+      this.bot,
+      telegramId,
+      `🎉 An admin released ${formatMoney(amount)} from your Hold to your ` +
+        `withdrawable Balance. You can now withdraw it whenever you like.`,
+    );
+  }
+
+  // Shared parser for `/hold` and `/release`: expects
+  //   /<cmd> <telegram_id> <amount>
+  // Amount uses '.' or ',' as decimal separator. Rejects non-positive
+  // or non-integer telegram ids so we never mutate the wrong row.
+  private parseUserAmountArgs(
+    text: string | undefined,
+  ): { telegramId: string; amount: number } | null {
+    if (!text) return null;
+    const parts = text.trim().split(/\s+/);
+    // parts[0] = /hold or /release (possibly /hold@BotName)
+    if (parts.length < 3) return null;
+    const idStr = parts[1];
+    if (!/^\d+$/.test(idStr)) return null;
+    const raw = parts[2].replace(',', '.');
+    const amount = Number(raw);
+    if (!Number.isFinite(amount) || amount <= 0) return null;
+    const rounded = Math.round(amount * 100) / 100;
+    return { telegramId: idStr, amount: rounded };
   }
 
   @Command('proof')
@@ -420,7 +713,7 @@ export class BotService {
         await ctx.telegram.sendPhoto(w.userTelegramId, largest.file_id, {
           caption:
             (captionText || `Payout proof for withdrawal #${w.id}`) +
-            `\nAmount: ${Number(w.amount).toFixed(2)}`,
+            `\nAmount: ${formatMoney(w.amount)}`,
         });
         await this.withdrawals.setProof(
           w.id,
@@ -445,7 +738,7 @@ export class BotService {
       this.bot,
       w.userTelegramId,
       `📨 Payout proof for withdrawal #${w.id} ` +
-        `(${Number(w.amount).toFixed(2)}):\n\n${captionText}`,
+        `(${formatMoney(w.amount)}):\n\n${captionText}`,
     );
     if (sent) {
       await this.withdrawals.setProof(w.id, `text: ${captionText}`);
@@ -488,7 +781,7 @@ export class BotService {
     await safeSend(
       this.bot,
       w.userTelegramId,
-      `✅ Your withdrawal #${w.id} for ${Number(w.amount).toFixed(2)} ` +
+      `✅ Your withdrawal #${w.id} for ${formatMoney(w.amount)} ` +
         `was approved. Payment proof will follow shortly.`,
     );
   }
@@ -526,7 +819,7 @@ export class BotService {
     await safeSend(
       this.bot,
       w.userTelegramId,
-      `❌ Your withdrawal #${w.id} for ${Number(w.amount).toFixed(2)} ` +
+      `❌ Your withdrawal #${w.id} for ${formatMoney(w.amount)} ` +
         `was rejected. The amount has been refunded to your balance.`,
     );
   }
@@ -572,7 +865,7 @@ export class BotService {
     await ctx.reply(
       `✅ Channel #${c.id} ${c.channelIdentifier} approved.` +
         (channelReward > 0
-          ? ` Owner credited +${channelReward.toFixed(2)}.`
+          ? ` Owner credited +${formatMoney(channelReward)}.`
           : ''),
     );
     await safeSend(
@@ -580,7 +873,7 @@ export class BotService {
       c.ownerTelegramId,
       `✅ Your channel ${c.channelIdentifier} was approved!\n` +
         (channelReward > 0
-          ? `+${channelReward.toFixed(2)} added to your balance.`
+          ? `+${formatMoney(channelReward)} added to your balance.`
           : ''),
     );
 

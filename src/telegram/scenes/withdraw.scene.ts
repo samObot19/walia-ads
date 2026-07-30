@@ -5,7 +5,7 @@ import { Scenes, Telegraf } from 'telegraf';
 import { UsersService } from '../../users/users.service';
 import { WithdrawalsService } from '../../withdrawals/withdrawals.service';
 import { mainKeyboard, withdrawalDecisionKeyboard } from '../keyboards';
-import { safeSend } from '../telegram-utils';
+import { formatMoney, safeSend } from '../telegram-utils';
 
 export const WITHDRAW_SCENE = 'withdraw';
 
@@ -22,6 +22,12 @@ export class WithdrawScene {
     @InjectBot() private readonly bot: Telegraf,
   ) {}
 
+  private mainKeyboardFor(ctx: Ctx) {
+    const id = ctx.from?.id;
+    const adminIds = this.config.get<number[]>('adminIds') ?? [];
+    return mainKeyboard(id != null && adminIds.includes(id));
+  }
+
   @WizardStep(1)
   async askForAmount(@Ctx() ctx: Ctx): Promise<void> {
     const from = ctx.from?.id;
@@ -31,11 +37,11 @@ export class WithdrawScene {
       return;
     }
     const user = await this.users.findByTelegramId(from);
-    const balance = Number(user?.walletBalance ?? 0);
-    const min = Number(this.config.get<number>('minWithdrawal') ?? 0);
+    const balance = user?.walletBalance ?? 0;
+    const min = this.config.get<number>('minWithdrawal') ?? 0;
     await ctx.reply(
-      `Your current balance: ${balance.toFixed(2)}\n` +
-        `Minimum withdrawal: ${min.toFixed(2)}\n\n` +
+      `Your current balance: ${formatMoney(balance)}\n` +
+        `Minimum withdrawal: ${formatMoney(min)}\n\n` +
         'How much would you like to withdraw? (Send a number, or /cancel)',
     );
     ctx.wizard.next();
@@ -66,7 +72,7 @@ export class WithdrawScene {
     const min = Number(this.config.get<number>('minWithdrawal') ?? 0);
     if (amount < min) {
       await ctx.reply(
-        `❌ Minimum withdrawal is ${min.toFixed(2)}. Try again, or /cancel.`,
+        `❌ Minimum withdrawal is ${formatMoney(min)}. Try again, or /cancel.`,
       );
       return;
     }
@@ -86,8 +92,8 @@ export class WithdrawScene {
     }
     if (Number(user.walletBalance) < amount) {
       await ctx.reply(
-        `❌ Insufficient balance. You have ${Number(user.walletBalance).toFixed(2)}.`,
-        mainKeyboard(),
+        `❌ Insufficient balance. You have ${formatMoney(user.walletBalance)}.`,
+        this.mainKeyboardFor(ctx),
       );
       await ctx.scene.leave();
       return;
@@ -99,16 +105,16 @@ export class WithdrawScene {
       await ctx.reply(
         '❌ Could not hold funds — you may have overlapping requests. ' +
           'Please try again in a moment.',
-        mainKeyboard(),
+        this.mainKeyboardFor(ctx),
       );
       await ctx.scene.leave();
       return;
     }
 
     await ctx.reply(
-      `✅ Withdrawal #${w.id} for ${Number(w.amount).toFixed(2)} is pending — ` +
+      `✅ Withdrawal #${w.id} for ${formatMoney(w.amount)} is pending — ` +
         'wait for approval.',
-      mainKeyboard(),
+      this.mainKeyboardFor(ctx),
     );
 
     const admins = this.config.get<number[]>('adminIds') ?? [];
@@ -117,7 +123,7 @@ export class WithdrawScene {
       `💸 New withdrawal request\n\n` +
       `ID: ${w.id}\n` +
       `User: ${uname} (${from})\n` +
-      `Amount: ${Number(w.amount).toFixed(2)}\n\n` +
+      `Amount: ${formatMoney(w.amount)}\n\n` +
       `Use /proof ${w.id} <text or reply-to-photo> to send payout proof.`;
     for (const adminId of admins) {
       await safeSend(this.bot, adminId, notification, {

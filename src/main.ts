@@ -31,6 +31,9 @@ async function ensureSchema(ds: DataSource, log: Logger): Promise<void> {
   await ds.query(
     `ALTER TABLE "channels" ALTER COLUMN "status" SET DEFAULT 'pending'`,
   );
+  await ds.query(
+    `ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "hold_balance" NUMERIC(12,2) NOT NULL DEFAULT 0`,
+  );
 }
 
 async function bootstrap() {
